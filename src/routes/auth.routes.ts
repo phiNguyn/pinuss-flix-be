@@ -1,9 +1,9 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import {
   authService,
+  refreshTokenService,
   generateTokens,
   generateAccessToken,
-  verifyRefreshToken,
 } from "../services/index.js";
 import { User } from "../models/index.js";
 import {
@@ -11,10 +11,12 @@ import {
   loginSchema,
   googleAuthSchema,
   refreshTokenSchema,
+  logoutSchema,
   RegisterInput,
   LoginInput,
   GoogleAuthInput,
   RefreshTokenInput,
+  LogoutInput,
 } from "./schemas/index.js";
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
@@ -38,6 +40,15 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           userId: user._id.toString(),
           email: user.email,
         });
+
+        await refreshTokenService.persist(
+          tokens.refreshToken,
+          user._id.toString(),
+          {
+            userAgent: request.headers["user-agent"],
+            ip: request.ip,
+          },
+        );
 
         return reply.status(201).send({
           user: {
@@ -96,6 +107,15 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         email: user.email,
       });
 
+      await refreshTokenService.persist(
+        tokens.refreshToken,
+        user._id.toString(),
+        {
+          userAgent: request.headers["user-agent"],
+          ip: request.ip,
+        },
+      );
+
       return reply.send({
         user: {
           id: user._id,
@@ -136,6 +156,15 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         email: user.email,
       });
 
+      await refreshTokenService.persist(
+        tokens.refreshToken,
+        user._id.toString(),
+        {
+          userAgent: request.headers["user-agent"],
+          ip: request.ip,
+        },
+      );
+
       return reply.send({
         user: {
           id: user._id,
@@ -163,16 +192,52 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
+  /**
+   * POST /api/v1/auth/refresh
+   * Renews the session: rotates the refresh token and extends its expiry.
+   * An expired refresh token is still renewed, so the user stays logged in.
+   */
   app.post("/refresh", async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const body = refreshTokenSchema.parse(request.body);
       const { refreshToken } = body as RefreshTokenInput;
 
-      const payload = verifyRefreshToken(app, refreshToken);
-      const newAccessToken = generateAccessToken(app, payload);
+      const record = await refreshTokenService.findValid(refreshToken);
+
+      if (!record) {
+        return reply.status(401).send({
+          error: "Unauthorized",
+          message: "Invalid or expired refresh token",
+        });
+      }
+
+      const user = await authService.findUserById(record.userId.toString());
+
+      if (!user || !user.isActive) {
+        return reply.status(401).send({
+          error: "Unauthorized",
+          message: "User is not active",
+        });
+      }
+
+      const tokens = generateTokens(app, {
+        userId: user._id.toString(),
+        email: user.email,
+      });
+
+      // Replace the token of the existing record - no new document is created.
+      const issued = await refreshTokenService.rotate(
+        record,
+        tokens.refreshToken,
+        {
+          userAgent: request.headers["user-agent"],
+          ip: request.ip,
+        },
+      );
 
       return reply.send({
-        accessToken: newAccessToken,
+        accessToken: tokens.accessToken,
+        refreshToken: issued.token,
       });
     } catch (error: any) {
       if (error.name === "ZodError") {
@@ -181,6 +246,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           details: error.errors,
         });
       }
+      console.error("Refresh error:", error);
       return reply.status(401).send({
         error: "Unauthorized",
         message: "Invalid or expired refresh token",
@@ -188,11 +254,84 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
+  /**
+   * POST /api/v1/auth/logout - revoke the current session
+   */
+  app.post("/logout", async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const body = logoutSchema.parse(request.body ?? {});
+      const { refreshToken } = body as LogoutInput;
+
+      if (refreshToken) {
+        await refreshTokenService.revoke(refreshToken);
+      }
+
+      return reply.send({ message: "Logged out successfully" });
+    } catch (error: any) {
+      if (error.name === "ZodError") {
+        return reply.status(400).send({
+          error: "Validation Error",
+          details: error.errors,
+        });
+      }
+      console.error("Logout error:", error);
+      return reply.status(500).send({
+        error: "Internal Server Error",
+        message: "Failed to logout",
+      });
+    }
+  });
+
+  /**
+   * POST /api/v1/auth/logout-all - revoke every session of the current user
+   */
   app.post(
-    "/logout",
+    "/logout-all",
     { preHandler: [app.authenticate] },
     async (request: FastifyRequest, reply: FastifyReply) => {
-      return reply.send({ message: "Logged out successfully" });
+      try {
+        const userId = (request as any).user?.userId;
+        await refreshTokenService.revokeAll(userId, "logout-all");
+
+        return reply.send({ message: "Logged out from all devices" });
+      } catch (error) {
+        console.error("Logout all error:", error);
+        return reply.status(500).send({
+          error: "Internal Server Error",
+          message: "Failed to logout from all devices",
+        });
+      }
+    },
+  );
+
+  /**
+   * GET /api/v1/auth/sessions - list active sessions of the current user
+   */
+  app.get(
+    "/sessions",
+    { preHandler: [app.authenticate] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const userId = (request as any).user?.userId;
+        const sessions = await refreshTokenService.listActive(userId);
+
+        return reply.send({
+          data: sessions.map((session) => ({
+            id: session._id,
+            userAgent: session.userAgent,
+            ip: session.ip,
+            lastUsedAt: session.lastUsedAt,
+            expiresAt: session.expiresAt,
+            createdAt: session.createdAt,
+          })),
+        });
+      } catch (error) {
+        console.error("List sessions error:", error);
+        return reply.status(500).send({
+          error: "Internal Server Error",
+          message: "Failed to list sessions",
+        });
+      }
     },
   );
 
@@ -205,7 +344,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: [app.authenticate] },
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
-        const userId = (request as any).userId;
+        const userId = (request as any).user?.userId;
 
         await User.findByIdAndUpdate(userId, { lastLogin: new Date() });
 

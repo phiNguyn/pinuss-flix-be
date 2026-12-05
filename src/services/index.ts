@@ -15,6 +15,13 @@ export {
 } from "./jwt.service.js";
 
 export {
+  refreshTokenService,
+  RefreshTokenService,
+  IssuedToken,
+  SessionMeta,
+} from "./refreshToken.service.js";
+
+export {
   watchHistoryService,
   WatchHistoryService,
   CreateWatchHistoryDto,

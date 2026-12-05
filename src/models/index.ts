@@ -38,3 +38,4 @@ export {
   CollectionItem,
   ICollectionItem,
 } from "./collection.model.js";
+export { RefreshToken, IRefreshToken } from "./refreshToken.model.js";
