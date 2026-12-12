@@ -5,6 +5,7 @@ import {
   ViewSource,
 } from "../models/index.js";
 import https from "https";
+import { cacheGet, cacheSet } from "../lib/redis.js";
 
 export interface CreateViewLogDto {
   movieId: string;
@@ -48,17 +49,18 @@ type MovieDetails = {
   status?: string;
 };
 
-// Cache for movie details (simple in-memory cache)
-const movieCache = new Map<string, { data: any; expiresAt: number }>();
-const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+// Cache TTLs (seconds) for Upstash Redis
+const MOVIE_CACHE_TTL = 60 * 60; // 1 hour
+const TRENDING_CACHE_TTL = 60 * 60; // 1 hour
 
 async function fetchMovieFromOphim(
   movieId: string,
 ): Promise<MovieDetails | null> {
   // Check cache first
-  const cached = movieCache.get(movieId);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.data;
+  const cacheKey = `movie:ophim:${movieId}`;
+  const cached = await cacheGet<MovieDetails>(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   try {
@@ -93,10 +95,7 @@ async function fetchMovieFromOphim(
       };
 
       // Cache the result
-      movieCache.set(movieId, {
-        data: movieData,
-        expiresAt: Date.now() + CACHE_TTL,
-      });
+      await cacheSet(cacheKey, movieData, MOVIE_CACHE_TTL);
 
       return movieData;
     }
@@ -112,10 +111,10 @@ async function fetchMovieFromPhimapi(
   movieId: string,
 ): Promise<MovieDetails | null> {
   // Check cache first
-  const cacheKey = `phimapi:${movieId}`;
-  const cached = movieCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.data;
+  const cacheKey = `movie:phimapi:${movieId}`;
+  const cached = await cacheGet<MovieDetails>(cacheKey);
+  if (cached) {
+    return cached;
   }
 
   try {
@@ -150,10 +149,7 @@ async function fetchMovieFromPhimapi(
       };
 
       // Cache the result
-      movieCache.set(cacheKey, {
-        data: movieData,
-        expiresAt: Date.now() + CACHE_TTL,
-      });
+      await cacheSet(cacheKey, movieData, MOVIE_CACHE_TTL);
 
       return movieData;
     }
@@ -305,6 +301,12 @@ export class MovieViewLogService {
     const validHoursBack = Math.min(hoursBack, 168);
     const since = new Date(Date.now() - validHoursBack * 60 * 60 * 1000);
 
+    const cacheKey = `trending:${limit}:${validHoursBack}`;
+    const cachedTrending = await cacheGet<TrendingMovieResult[]>(cacheKey);
+    if (cachedTrending) {
+      return cachedTrending;
+    }
+
     const trending = await MovieViewLog.aggregate([
       {
         $match: {
@@ -354,6 +356,8 @@ export class MovieViewLogService {
         return result;
       }),
     );
+
+    await cacheSet(cacheKey, enrichedResults, TRENDING_CACHE_TTL);
 
     return enrichedResults;
   }
