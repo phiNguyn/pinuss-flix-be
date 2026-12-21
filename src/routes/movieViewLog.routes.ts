@@ -2,10 +2,19 @@ import { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import { movieViewLogService } from "../services/index.js";
 import { ViewAction, ViewSource } from "../models/index.js";
 import { z } from "zod";
+import { excludedSlugs } from "../constants/blocked-movies.js";
 
 const createViewLogSchema = z.object({
   movieId: z.string().min(1),
-  action: z.enum(["view", "complete", "favorite", "unfavorite", "watchlist", "unwatchlist", "share"]),
+  action: z.enum([
+    "view",
+    "complete",
+    "favorite",
+    "unfavorite",
+    "watchlist",
+    "unwatchlist",
+    "share",
+  ]),
   source: z.enum(["ophim", "phimapi", "nguonc"]).optional().default("ophim"),
   sessionId: z.string().optional(),
   metadata: z
@@ -33,88 +42,87 @@ export async function movieViewLogRoutes(app: FastifyInstance) {
   /**
    * POST /api/v1/view-logs - Log a view event (anonymous or logged in)
    */
-  app.post(
-    "/",
-    async (request: FastifyRequest, reply: FastifyReply) => {
+  app.post("/", async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const body = createViewLogSchema.parse(request.body);
+
+      // Get userId if logged in
+      let userId: string | undefined;
       try {
-        const body = createViewLogSchema.parse(request.body);
-
-        // Get userId if logged in
-        let userId: string | undefined;
-        try {
-          const authHeader = request.headers.authorization;
-          if (authHeader?.startsWith("Bearer ")) {
-            const decoded = await app.jwt.verify(
-              authHeader.replace("Bearer ", "")
-            );
-            userId = (decoded as any).userId;
-          }
-        } catch {
-          // User not authenticated, that's fine
+        const authHeader = request.headers.authorization;
+        if (authHeader?.startsWith("Bearer ")) {
+          const decoded = await app.jwt.verify(
+            authHeader.replace("Bearer ", ""),
+          );
+          userId = (decoded as any).userId;
         }
-
-        const log = await movieViewLogService.logView({
-          movieId: body.movieId,
-          action: body.action,
-          source: body.source,
-          sessionId: body.sessionId,
-          userId,
-          metadata: body.metadata,
-        });
-
+      } catch {
+        // User not authenticated, that's fine
+      }
+      if (excludedSlugs.includes(body.movieId))
         return reply.send({
           success: true,
-          data: log,
+          data: {},
         });
-      } catch (error: any) {
-        if (error.name === "ZodError") {
-          return reply.status(400).send({
-            error: "Validation Error",
-            details: error.errors,
-          });
-        }
-        console.error("Log view error:", error);
-        return reply.status(500).send({
-          error: "Internal Server Error",
-          message: "Failed to log view",
+
+      const log = await movieViewLogService.logView({
+        movieId: body.movieId,
+        action: body.action,
+        source: body.source,
+        sessionId: body.sessionId,
+        userId,
+        metadata: body.metadata,
+      });
+
+      return reply.send({
+        success: true,
+        data: log,
+      });
+    } catch (error: any) {
+      if (error.name === "ZodError") {
+        return reply.status(400).send({
+          error: "Validation Error",
+          details: error.errors,
         });
       }
+      console.error("Log view error:", error);
+      return reply.status(500).send({
+        error: "Internal Server Error",
+        message: "Failed to log view",
+      });
     }
-  );
+  });
 
   /**
    * GET /api/v1/view-logs/trending - Get trending movies (public)
    */
-  app.get(
-    "/trending",
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      try {
-        const query = trendingQuerySchema.parse(request.query);
+  app.get("/trending", async (request: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const query = trendingQuerySchema.parse(request.query);
 
-        const trending = await movieViewLogService.getTrendingMovies(
-          query.limit,
-          query.hoursBack
-        );
+      const trending = await movieViewLogService.getTrendingMovies(
+        query.limit,
+        query.hoursBack,
+      );
 
-        return reply.send({
-          success: true,
-          data: trending,
-        });
-      } catch (error: any) {
-        if (error.name === "ZodError") {
-          return reply.status(400).send({
-            error: "Validation Error",
-            details: error.errors,
-          });
-        }
-        console.error("Get trending error:", error);
-        return reply.status(500).send({
-          error: "Internal Server Error",
-          message: "Failed to get trending movies",
+      return reply.send({
+        success: true,
+        data: trending,
+      });
+    } catch (error: any) {
+      if (error.name === "ZodError") {
+        return reply.status(400).send({
+          error: "Validation Error",
+          details: error.errors,
         });
       }
+      console.error("Get trending error:", error);
+      return reply.status(500).send({
+        error: "Internal Server Error",
+        message: "Failed to get trending movies",
+      });
     }
-  );
+  });
 
   // ========== PROTECTED ENDPOINTS (require auth) ==========
 
@@ -133,7 +141,7 @@ export async function movieViewLogRoutes(app: FastifyInstance) {
 
         const result = await movieViewLogService.mergeSessionToUser(
           body.sessionId,
-          userId
+          userId,
         );
 
         return reply.send({
@@ -154,7 +162,7 @@ export async function movieViewLogRoutes(app: FastifyInstance) {
           message: "Failed to merge session",
         });
       }
-    }
+    },
   );
 
   /**
@@ -169,7 +177,10 @@ export async function movieViewLogRoutes(app: FastifyInstance) {
       try {
         const userId = (request.user as any).userId;
         const page = parseInt((request.query as any).page || "1");
-        const limit = Math.min(parseInt((request.query as any).limit || "20"), 50);
+        const limit = Math.min(
+          parseInt((request.query as any).limit || "20"),
+          50,
+        );
 
         const result = await movieViewLogService.getUserViewHistory(userId, {
           page,
@@ -193,7 +204,7 @@ export async function movieViewLogRoutes(app: FastifyInstance) {
           message: "Failed to get view history",
         });
       }
-    }
+    },
   );
 
   /**
@@ -218,6 +229,6 @@ export async function movieViewLogRoutes(app: FastifyInstance) {
           message: "Failed to get movie stats",
         });
       }
-    }
+    },
   );
 }
