@@ -1,6 +1,7 @@
 export const excludedSlugs = [
   "tinh-nguoi-kiep-ran-phan-1",
   "tinh-nguoi-kiep-ran-phan-2",
+  "gia-dinh-hien-dai-phan-9",
   "gia-dinh-hien-dai-phan-8",
   "gia-dinh-hien-dai-phan-7",
   "gia-dinh-hien-dai-phan-6",
